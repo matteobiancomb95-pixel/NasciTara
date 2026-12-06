@@ -17,11 +17,7 @@ import {
   type ReactNode,
 } from "react";
 
-import {
-  analysePregnancy,
-  type AnalysisResult,
-  type UltrasoundInput,
-} from "../lib/analysis";
+import type { AnalysisResult } from "../lib/analysis";
 import {
   addDays,
   isGaValid,
@@ -30,6 +26,7 @@ import {
   todayUTC,
 } from "../lib/gestationalAge";
 import { translate, type Key, type Lang } from "../i18n";
+import { analyseState } from "../lib/stateAnalysis";
 
 /**
  * Stato globale NasciTara.
@@ -249,8 +246,14 @@ export function rollToToday(state: NasciTaraState, today = toISO(todayUTC())): N
   const from = new Date(state.referenceDate + "T00:00:00Z").getTime();
   const elapsed = Math.round((new Date(today + "T00:00:00Z").getTime() - from) / 864e5);
   if (!Number.isFinite(elapsed) || elapsed <= 0) return state;
-  const total = Math.min(42 * 7 + 6, Number(state.gaWeeks) * 7 + Number(state.gaDays) + elapsed);
-  return { ...state, gaWeeks: Math.floor(total / 7), gaDays: total % 7, referenceDate: today };
+  const cap = 42 * 7 + 6;
+  const start = Number(state.gaWeeks) * 7 + Number(state.gaDays);
+  if (start >= cap) return state;
+  // Oltre 42+6 l'epoca non sale piu': il riferimento si ferma al giorno del limite, cosi' la datazione
+  // (parto previsto, epoca di ogni ecografia) resta la stessa. Prima scorreva con oggi e la spostava.
+  const step = Math.min(elapsed, cap - start);
+  const referenceDate = step === elapsed ? today : toISO(addDays(new Date(state.referenceDate + "T00:00:00Z"), step));
+  return { ...state, gaWeeks: Math.floor((start + step) / 7), gaDays: (start + step) % 7, referenceDate };
 }
 
 export function reducer(state: NasciTaraState, action: Action): NasciTaraState {
@@ -346,10 +349,6 @@ function reduce(state: NasciTaraState, action: Action): NasciTaraState {
     default:
       return state;
   }
-}
-
-function n(v: NumField): number | null {
-  return v === "" || !Number.isFinite(Number(v)) ? null : Number(v);
 }
 
 export interface StoreValue {
@@ -475,41 +474,7 @@ export function NasciTaraProvider({
       Number(state.gaDays) || 0,
     );
 
-    const ultrasounds: UltrasoundInput[] = state.scans.map((s) => ({
-      id: s.id,
-      pesoMammaOsservazione: n(s.pesoMammaOsservazione),
-      date: s.date || null,
-      hcMm: n(s.hcMm),
-      acMm: n(s.acMm),
-      flMm: n(s.flMm),
-      bpdMm: n(s.bpdMm),
-    }));
-
-    const analysis = gaValid
-      ? analysePregnancy({
-          gaWeeks: Number(state.gaWeeks),
-          gaDays: Number(state.gaDays) || 0,
-          referenceDate: state.referenceDate,
-          parents: {
-            motherHeightCm: n(state.parents.motherHeightCm),
-            motherWeightKg: n(state.parents.motherWeightKg),
-            motherAgeYears: n(state.parents.motherAgeYears),
-            fatherHeightCm: n(state.parents.fatherHeightCm),
-            fatherWeightKg: n(state.parents.fatherWeightKg),
-            fatherAgeYears: n(state.parents.fatherAgeYears),
-          },
-          nasciTaraParents: {
-            pesoPreGravidanzaMamma: n(state.parents.motherWeightKg),
-            pesoMammaOsservazione: n(state.parents.motherObservationWeightKg),
-            altezzaMamma: n(state.parents.motherHeightCm),
-            pesoPapa: n(state.parents.fatherWeightKg),
-            altezzaPapa: n(state.parents.fatherHeightCm),
-            etaMamma: n(state.parents.motherAgeYears),
-            etaPapa: n(state.parents.fatherAgeYears),
-          },
-          ultrasounds,
-        })
-      : null;
+    const analysis = gaValid ? analyseState(state) : null;
 
     return {
       state,
