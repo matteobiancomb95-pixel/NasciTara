@@ -3,21 +3,20 @@ import { useNasciTara, type NumField } from '../state/NasciTaraStore';
 import { useAccount } from '../state/AccountContext';
 import { useMamma } from '../state/MammaStore';
 import { estimatedDueDate, parseISO, toISO, todayUTC } from '../lib/gestationalAge';
-import { belongsToEmail } from '../lib/screeningStorage';
+import { collectScreenings, downloadHistory, scanRows, type HistoryFormat } from '../lib/exportHistory';
 import { localeOf } from '../i18n';
 import { Check, NumberInput, Segmented, Sheet, TextInput, WeekStepper } from '../ui/kit';
 import { ScreeningHistory } from './ScreeningHistory';
 import { useFeedback } from '../ui/feedback';
 import { APP_VERSION } from '../version';
 
-type Edit = 'name' | 'email' | 'password' | 'body' | 'sex' | 'week' | 'due' | 'delete' | 'history' | null;
+type Edit = 'name' | 'email' | 'password' | 'body' | 'sex' | 'week' | 'due' | 'delete' | 'history' | 'export' | null;
 
 /** Area riservata (M19 / D11): i tuoi dati, i dati del bebe, privacy e uscita. */
 export function PrivateArea({ onBack, onPrivacy, onScans, onJourney }: { onBack: () => void; onPrivacy: () => void; onScans: () => void; onJourney: () => void }) {
-  const { state, dispatch, ga, gaValid, lang, screenings, forgetDevice } = useNasciTara();
+  const { state, dispatch, ga, gaValid, lang, forgetDevice } = useNasciTara();
   const account = useAccount();
   const { user, profile } = account;
-  const mamma = useMamma();
   const it = lang === 'it';
   const loc = localeOf(lang);
   const [edit, setEdit] = useState<Edit>(null);
@@ -36,26 +35,6 @@ export function PrivateArea({ onBack, onPrivacy, onScans, onJourney }: { onBack:
     dispatch({ type: 'setProfileGa', weeks, days, referenceDate: toISO(todayUTC()) });
     void account.updateProfile({ ga_weeks: weeks, ga_reference: toISO(todayUTC()) });
   };
-  const exportData = () => {
-    const mine = screenings.filter((r) => belongsToEmail(r.state, user?.email));
-    const data = {
-      exported_at: new Date().toISOString(),
-      app: 'NasciTara',
-      account: { email: user?.email, first_name: profile?.firstName, last_name: profile?.lastName, ga_weeks: profile?.gaWeeks, consent: profile?.consent, created_at: user?.created_at },
-      current_screening: state,
-      screenings: [...account.cloud, ...mine.filter((r) => !account.cloud.some((c) => c.id === r.id))],
-      visits: mamma.visits,
-      supplements: mamma.supplements,
-      notes: mamma.notes,
-    };
-    const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `NasciTara-dati-${toISO(todayUTC())}.json`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  };
-
   const row = (label: string, value: ReactNode, action: string, onClick: () => void) => (
     <div className="nt-prow">
       <div className="nt-grow"><div className="nt-prow__label">{label}</div><div className="nt-prow__value">{value}</div></div>
@@ -100,6 +79,7 @@ export function PrivateArea({ onBack, onPrivacy, onScans, onJourney }: { onBack:
               {row(it ? 'Parto previsto' : 'Due date', due ? due.toLocaleDateString(loc, { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }) : '—', mod, () => setEdit('due'))}
               {row(it ? 'Ecografie salvate' : 'Saved scans', String(scans), it ? 'Vedi' : 'View', onScans)}
               {row(it ? 'Storico screening' : 'Screening history', it ? 'Apri, ricomincia o elimina' : 'Open, restart or delete', it ? 'Apri' : 'Open', () => setEdit('history'))}
+              {row(it ? 'Esporta lo storico' : 'Export your history', it ? 'Ecografie, visite, integratori e note' : 'Scans, visits, supplements and notes', it ? 'Esporta' : 'Export', () => setEdit('export'))}
             </div>
           </section>
           <section className="nt-stack6">
@@ -115,7 +95,7 @@ export function PrivateArea({ onBack, onPrivacy, onScans, onJourney }: { onBack:
             <h2 className="nt-eyebrow">Privacy</h2>
             <div className="nt-card nt-plist">
               {link('Privacy policy', onPrivacy)}
-              {link(it ? 'Scarica i tuoi dati' : 'Download your data', exportData)}
+              {link(it ? 'Scarica i tuoi dati' : 'Download your data', () => setEdit('export'))}
               {link(it ? 'Elimina account' : 'Delete account', () => setEdit('delete'), true)}
             </div>
           </section>
@@ -238,7 +218,61 @@ function EditSheets({ edit, close, done, setGa, onJourney }: { edit: Edit; close
       </>);
     case 'history':
       return <ScreeningHistory open onClose={close} onJourney={onJourney} />;
+    case 'export':
+      return <ExportSheet close={close} done={done} />;
     default:
       return null;
   }
+}
+
+/** Esporta lo storico (0.9.7): PDF da leggere o stampare, CSV per Excel, JSON come copia completa. */
+function ExportSheet({ close, done }: { close: () => void; done: (msg: string) => void }) {
+  const { state, screeningId, screenings, lang } = useNasciTara();
+  const account = useAccount();
+  const mamma = useMamma();
+  const it = lang === 'it';
+  const [busy, setBusy] = useState<HistoryFormat | null>(null);
+  const [error, setError] = useState('');
+  const list = collectScreenings([...account.cloud, ...screenings], { id: screeningId, state }, account.user?.email);
+  const scans = list.reduce((n, r) => n + scanRows(r.state).length, 0);
+  const run = async (format: HistoryFormat) => {
+    setBusy(format);
+    setError('');
+    try {
+      const file = await downloadHistory(format, {
+        lang,
+        now: new Date(),
+        account: { email: account.user?.email, firstName: account.profile?.firstName, lastName: account.profile?.lastName, createdAt: account.user?.created_at },
+        screenings: list,
+        visits: mamma.visits,
+        supplements: mamma.supplements,
+        notes: mamma.notes,
+      });
+      done(it ? `Scaricato: ${file}` : `Downloaded: ${file}`);
+    } catch {
+      setError(it ? 'Non è stato possibile creare il file. Riprova.' : 'Could not create the file. Try again.');
+    } finally {
+      setBusy(null);
+    }
+  };
+  const options: Array<[HistoryFormat, string, string]> = [
+    ['pdf', it ? 'PDF da leggere o stampare' : 'PDF to read or print', it ? 'Tutte le ecografie con misure, peso stimato e percentile, poi visite, integratori e note.' : 'Every scan with measurements, estimated weight and percentile, then visits, supplements and notes.'],
+    ['csv', it ? 'Ecografie per Excel (CSV)' : 'Scans for Excel (CSV)', it ? 'Una riga per ecografia: si apre con Excel, Numbers o Fogli Google.' : 'One row per scan: opens in Excel, Numbers or Google Sheets.'],
+    ['json', it ? 'Copia completa (JSON)' : 'Full copy (JSON)', it ? 'Tutti i dati salvati, nel formato originale: utile come backup.' : 'All saved data in its original format: useful as a backup.'],
+  ];
+  return (
+    <Sheet open labelClose={it ? 'Chiudi' : 'Close'} onClose={close} title={it ? 'Esporta il tuo storico' : 'Export your history'}
+      subtitle={it ? `${list.length} screening · ${scans} ecografie · ${mamma.visits.length} visite · ${mamma.notes.length} note` : `${list.length} screenings · ${scans} scans · ${mamma.visits.length} visits · ${mamma.notes.length} notes`}>
+      <div className="nt-card nt-plist nt-export">
+        {options.map(([format, title, sub]) => (
+          <button key={format} type="button" className="nt-prow nt-prow--link" aria-busy={busy === format} disabled={busy !== null} onClick={() => void run(format)}>
+            <span className="nt-grow"><span className="nt-prow__value">{title}</span><span className="nt-prow__label">{sub}</span></span>
+            <span className="nt-link">{busy === format ? (it ? 'Creo…' : 'Creating…') : '↓'}</span>
+          </button>
+        ))}
+      </div>
+      {!account.user ? <p className="nt-note">{it ? 'Visite, integratori e note si esportano quando hai fatto l’accesso.' : 'Visits, supplements and notes are exported when you are signed in.'}</p> : null}
+      {error ? <p className="nt-error" role="alert">{error}</p> : null}
+    </Sheet>
+  );
 }

@@ -715,6 +715,9 @@ button.nt-row:hover { box-shadow: 0 8px 22px rgba(255, 57, 92, 0.14); }
 .nt-prow--link:hover .nt-prow__value { color: var(--nt-label); }
 .nt-prow--link.is-danger .nt-prow__value { color: var(--nt-label); }
 .nt-prow .nt-seg { flex: none; }
+.nt-export .nt-prow__value, .nt-export .nt-prow__label { display: block; }
+.nt-export .nt-prow__label { margin-top: 2px; font-weight: 600; }
+.nt-export .nt-prow:disabled { cursor: progress; opacity: .7; }
 .nt-foot__link { border: 0; background: none; padding: 0; font: inherit; font-size: 12px; font-weight: 800; color: var(--nt-muted); cursor: pointer; text-decoration: underline; }
 .nt-policy .nt-body { font-size: 15px; line-height: 1.55; }
 
